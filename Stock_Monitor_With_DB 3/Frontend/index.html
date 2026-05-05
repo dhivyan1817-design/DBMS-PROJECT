@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Stock Monitor</title>
+    
+    <!-- Dependencies (Minimal) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: { extend: { colors: { primary: '#111827', card: '#ffffff' } } }
+        }
+    </script>
+    
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+        .dark body { background-color: #0f172a; color: #f8fafc; }
+        .dark .card-bg { background-color: #1e293b; border-color: #334155; color: #f8fafc; }
+        .dark .sidebar-bg { background-color: #0f172a; border-right-color: #334155; }
+        .dark .header-bg { background-color: #0f172a; border-bottom-color: #334155; }
+        .dark .input-bg { background-color: #1e293b; border-color: #475569; color: white; }
+        .dark .text-muted { color: #94a3b8; }
+        .dark .hover-bg:hover { background-color: #334155; }
+        
+        .light .card-bg { background-color: #ffffff; border-color: #e2e8f0; }
+        .light .sidebar-bg { background-color: #ffffff; border-right-color: #e2e8f0; }
+        .light .header-bg { background-color: #ffffff; border-bottom-color: #e2e8f0; }
+        .light .input-bg { background-color: #ffffff; border-color: #cbd5e1; }
+        .light .text-muted { color: #64748b; }
+        .light .hover-bg:hover { background-color: #f1f5f9; }
+        
+        .line-clamp-1 { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        .dark ::-webkit-scrollbar-thumb { background: #475569; }
+    </style>
+</head>
+<body class="light bg-gray-50 text-gray-900 h-screen overflow-hidden">
+    <div id="root" class="h-full"></div>
+
+    <script type="text/babel">
+        // Ensure React is loaded
+        if (!window.React) {
+            document.getElementById('root').innerHTML = '<div style="padding: 20px; color: red;">Failed to load React from CDN. Please check your internet connection.</div>';
+        }
+
+        const { useState, useEffect, useCallback, useMemo, createContext, useContext, useRef } = React;
+
+        // --- Custom SVG Charts to avoid Recharts CDN issues ---
+        function Sparkline({ data, isPositive, className = "" }) {
+            if (!data || data.length === 0) return null;
+            const min = Math.min(...data);
+            const max = Math.max(...data);
+            const range = max - min || 1;
+            const width = 100;
+            const height = 30;
+            const color = isPositive ? '#22c55e' : '#ef4444';
+            
+            const points = data.map((d, i) => {
+                const x = (i / (data.length - 1)) * width;
+                const y = height - ((d - min) / range) * height;
+                return `${x},${y}`;
+            }).join(' ');
+
+            return (
+                <svg className={className} width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+                    <polyline points={points} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+            );
+        }
+
+        function AreaChart({ data, isPositive }) {
+            if (!data || data.length === 0) return null;
+            const min = Math.min(...data.map(d => d.price));
+            const max = Math.max(...data.map(d => d.price));
+            
+            // Add some padding to Y axis
+            const padding = (max - min) * 0.1;
+            const yMin = min - padding;
+            const yMax = max + padding;
+            const range = yMax - yMin || 1;
+            
+            const width = 1000;
+            const height = 300;
+            const color = isPositive ? '#22c55e' : '#ef4444';
+            
+            const points = data.map((d, i) => {
+                const x = (i / (data.length - 1)) * width;
+                const y = height - ((d.price - yMin) / range) * height;
+                return `${x},${y}`;
+            });
+            
+            const polylinePoints = points.join(' ');
+            const polygonPoints = `0,${height} ${polylinePoints} ${width},${height}`;
+
+            return (
+                <div className="relative w-full h-full">
+                    {/* Y Axis Labels roughly */}
+                    <div className="absolute left-0 top-0 h-full flex flex-col justify-between text-xs text-muted pr-2 pointer-events-none">
+                        <span>${yMax.toFixed(2)}</span>
+                        <span>${((yMax+yMin)/2).toFixed(2)}</span>
+                        <span>${yMin.toFixed(2)}</span>
+                    </div>
+                    {/* X Axis vertical grid lines */}
+                    <div className="absolute inset-x-0 inset-y-0 ml-12 border-l border-b border-gray-200 dark:border-gray-700 pointer-events-none">
+                         <div className="w-full h-full flex justify-between pr-4 items-end absolute pb-2 opacity-50">
+                             <div className="w-px h-full bg-gray-200 dark:bg-gray-800"></div>
+                             <div className="w-px h-full bg-gray-200 dark:bg-gray-800"></div>
+                             <div className="w-px h-full bg-gray-200 dark:bg-gray-800"></div>
+                             <div className="w-px h-full bg-gray-200 dark:bg-gray-800"></div>
+                         </div>
+                    </div>
+                    
+                    <div className="w-full h-full pl-12 pb-6">
+                        <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+                            <defs>
+                                <linearGradient id="gradient" x1="0" x2="0" y1="0" y2="1">
+                                    <stop offset="0%" stopColor={color} stopOpacity="0.4" />
+                                    <stop offset="100%" stopColor={color} stopOpacity="0.0" />
+                                </linearGradient>
+                            </defs>
+                            <polygon points={polygonPoints} fill="url(#gradient)" />
+                            <polyline points={polylinePoints} fill="none" stroke={color} strokeWidth="3" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                    </div>
+                    {/* X Axis Labels roughly */}
+                    <div className="absolute bottom-0 inset-x-0 h-6 pl-12 flex justify-between text-xs text-muted">
+                        <span>{new Date(data[0].time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                        <span>{new Date(data[data.length-1].time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                    </div>
+                </div>
+            );
+        }
+
+        // --- Mock Data Service ---
+        const STARTING_STOCKS = [
+            { symbol: 'AAPL', name: 'Apple Inc.', price: 173.50, volatility: 0.002, trend: 0.0001 },
+            { symbol: 'MSFT', name: 'Microsoft Corp.', price: 405.20, volatility: 0.0015, trend: 0.0002 },
+            { symbol: 'GOOGL', name: 'Alphabet Inc.', price: 147.80, volatility: 0.002, trend: 0 },
+            { symbol: 'AMZN', name: 'Amazon.com Inc.', price: 174.60, volatility: 0.0025, trend: 0.0001 },
+            { symbol: 'TSLA', name: 'Tesla Inc.', price: 195.30, volatility: 0.005, trend: -0.0002 },
+            { symbol: 'NVDA', name: 'NVIDIA Corp.', price: 822.40, volatility: 0.004, trend: 0.0005 }
+        ];
+
+        function generateHistory(stock, points = 50) {
+            const history = [];
+            let currentPrice = stock.price * 0.95;
+            const now = new Date();
+            for (let i = points; i >= 0; i--) {
+                const time = new Date(now.getTime() - i * 60000);
+                const change = currentPrice * stock.volatility * (Math.random() * 2 - 1) + (currentPrice * stock.trend);
+                currentPrice = Math.max(0.01, currentPrice + change);
+                history.push({
+                    time: time.toISOString(),
+                    price: currentPrice,
+                    volume: Math.floor(Math.random() * 1000000) + 100000
+                });
+            }
+            return history;
+        }
+
+        const stockHistories = new Map();
+        STARTING_STOCKS.forEach(stock => {
+            stockHistories.set(stock.symbol, generateHistory(stock, 100));
+        });
+
+        function generateNextTick() {
+            const updates = {};
+            STARTING_STOCKS.forEach(stock => {
+                const history = stockHistories.get(stock.symbol);
+                const lastPoint = history[history.length - 1];
+                const change = lastPoint.price * stock.volatility * (Math.random() * 2 - 1) + (lastPoint.price * stock.trend);
+                let newPrice = Math.max(0.01, lastPoint.price + change);
+                newPrice = parseFloat(newPrice.toFixed(2));
+                
+                const newPoint = {
+                    time: new Date().toISOString(),
+                    price: newPrice,
+                    volume: Math.floor(Math.random() * 10000) + 1000
+                };
+                
+                history.push(newPoint);
+                if (history.length > 200) history.shift();
+                
+                updates[stock.symbol] = {
+                    symbol: stock.symbol,
+                    name: stock.name,
+                    currentPrice: newPrice,
+                    change: parseFloat((newPrice - stock.price).toFixed(2)),
+                    percentChange: parseFloat(((newPrice - stock.price) / stock.price * 100).toFixed(2)),
+                    high: Math.max(...history.map(h => h.price)),
+                    low: Math.min(...history.map(h => h.price)),
+                    open: history[0].price,
+                    volume: history.reduce((sum, h) => sum + h.volume, 0),
+                    history: [...history]
+                };
+            });
+            return updates;
+        }
+
+        const API_URL = 'http://localhost:8001';
+
+        // --- Context ---
+        const StockContext = createContext(null);
+
+        function StockProvider({ children }) {
+            const [stocks, setStocks] = useState({});
+            const [watchlist, setWatchlist] = useState([]);
+            const [alerts, setAlerts] = useState([]);
+            const [alertHistory, setAlertHistory] = useState([]);
+            const [activeTab, setActiveTab] = useState('dashboard');
+            const [selectedStock, setSelectedStock] = useState('AAPL');
+            const intervalRef = useRef(null);
+
+            // Fetch from Backend DB on mount
+            useEffect(() => {
+                fetch(`${API_URL}/watchlist`).then(res => res.json()).then(data => setWatchlist(data)).catch(console.error);
+                fetch(`${API_URL}/alerts`).then(res => res.json()).then(data => setAlerts(data)).catch(console.error);
+                fetch(`${API_URL}/alert_history`).then(res => res.json()).then(data => setAlertHistory(data)).catch(console.error);
+            }, []);
+
+            useEffect(() => {
+                setStocks(generateNextTick());
+                intervalRef.current = setInterval(() => {
+                    setStocks(generateNextTick());
+                }, 2000);
+                return () => clearInterval(intervalRef.current);
+            }, []);
+
+            const logAlertEvent = useCallback((alert, currentPrice) => {
+                const historyEvent = {
+                    id: Date.now().toString() + Math.random().toString(),
+                    symbol: alert.symbol,
+                    message: `Alert: ${alert.symbol} went ${alert.type} $${alert.value}. Price is now $${currentPrice.toFixed(2)}`,
+                    timestamp: new Date().toISOString()
+                };
+                setAlertHistory(prev => [historyEvent, ...prev].slice(0, 50));
+                setAlerts(prev => prev.map(a => a.id === alert.id ? { ...a, active: false } : a));
+                window.dispatchEvent(new CustomEvent('stock-alert-triggered', { detail: historyEvent }));
+
+                // Sync to Database
+                fetch(`${API_URL}/alerts/${alert.id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({active: false}) });
+                fetch(`${API_URL}/alert_history`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(historyEvent) });
+            }, []);
+
+            useEffect(() => {
+                if (Object.keys(stocks).length === 0) return;
+                alerts.forEach(alert => {
+                    if (!alert.active) return;
+                    const stock = stocks[alert.symbol];
+                    if (!stock) return;
+                    
+                    let triggered = false;
+                    if (alert.type === 'above' && stock.currentPrice >= parseFloat(alert.value)) triggered = true;
+                    if (alert.type === 'below' && stock.currentPrice <= parseFloat(alert.value)) triggered = true;
+                    
+                    if (triggered) logAlertEvent(alert, stock.currentPrice);
+                });
+            }, [stocks, alerts, logAlertEvent]);
+
+            const value = {
+                stocks,
+                availableStocks: STARTING_STOCKS,
+                watchlist,
+                addToWatchlist: (sym) => {
+                    if (!watchlist.includes(sym)) {
+                        setWatchlist([...watchlist, sym]);
+                        fetch(`${API_URL}/watchlist`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({symbol: sym}) });
+                    }
+                },
+                removeFromWatchlist: (sym) => {
+                    setWatchlist(watchlist.filter(s => s !== sym));
+                    fetch(`${API_URL}/watchlist/${sym}`, { method: 'DELETE' });
+                },
+                alerts, 
+                addAlert: (alert) => {
+                    const newAlert = { ...alert, id: Date.now().toString(), active: true };
+                    setAlerts([...alerts, newAlert]);
+                    fetch(`${API_URL}/alerts`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(newAlert) });
+                    
+                    // Immediate test if condition already met
+                    const stock = stocks[alert.symbol];
+                    if (stock) {
+                       if (alert.type === 'above' && stock.currentPrice >= parseFloat(alert.value)) {
+                            window.dispatchEvent(new CustomEvent('stock-alert-triggered', { detail: { id: Date.now().toString(), symbol: alert.symbol, message: `Instantly triggered! ${alert.symbol} is already ${alert.type} ${alert.value}. Current: $${stock.currentPrice}` }}));
+                       } else if (alert.type === 'below' && stock.currentPrice <= parseFloat(alert.value)) {
+                            window.dispatchEvent(new CustomEvent('stock-alert-triggered', { detail: { id: Date.now().toString(), symbol: alert.symbol, message: `Instantly triggered! ${alert.symbol} is already ${alert.type} ${alert.value}. Current: $${stock.currentPrice}` }}));
+                       }
+                    }
+                },
+                removeAlert: (id) => {
+                    setAlerts(alerts.filter(a => a.id !== id));
+                    fetch(`${API_URL}/alerts/${id}`, { method: 'DELETE' });
+                },
+                toggleAlert: (id) => {
+                    const matched = alerts.find(a => a.id === id);
+                    if (matched) {
+                        setAlerts(alerts.map(a => a.id === id ? { ...a, active: !a.active } : a));
+                        fetch(`${API_URL}/alerts/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({active: !matched.active}) });
+                    }
+                },
+                alertHistory, clearHistory: () => {
+                    setAlertHistory([]);
+                    fetch(`${API_URL}/alert_history`, { method: 'DELETE' });
+                },
+                activeTab, setActiveTab, selectedStock, setSelectedStock
+            };
+
+            return <StockContext.Provider value={value}>{children}</StockContext.Provider>;
+        }
+
+        const useStockContext = () => useContext(StockContext);
+
+        // --- Components ---
+        function ToastContainer() {
+            const [toasts, setToasts] = useState([]);
+            useEffect(() => {
+                const handleAlert = (e) => {
+                    setToasts(prev => [...prev, e.detail]);
+                    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== e.detail.id)), 6000);
+                };
+                window.addEventListener('stock-alert-triggered', handleAlert);
+                return () => window.removeEventListener('stock-alert-triggered', handleAlert);
+            }, []);
+
+            if (toasts.length === 0) return null;
+            return (
+                <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full">
+                    {toasts.map(toast => (
+                        <div key={toast.id} className="card-bg border-l-4 border-l-blue-500 flex items-start justify-between p-4 rounded-lg shadow-lg transform transition-all">
+                            <div>
+                                <h4 className="font-bold text-sm flex items-center gap-2">🔔 Alert Triggered</h4>
+                                <p className="text-sm mt-1">{toast.message}</p>
+                            </div>
+                            <button onClick={() => setToasts(prev => prev.filter(t => t.id !== toast.id))} className="text-muted text-lg hover:text-red-500">✕</button>
+                        </div>
+                    ))}
+                </div>
+            );
+        }
+
+        function Header({ isDark, toggleTheme }) {
+            const { setActiveTab } = useStockContext();
+            return (
+                <header className="header-bg border-b flex h-16 items-center justify-between px-6 shadow-sm z-30 relative shrink-0">
+                    <div className="flex items-center gap-2 font-bold text-xl text-blue-500 cursor-pointer" onClick={() => setActiveTab('dashboard')}>
+                        <span className="text-2xl pt-1">📈</span> <span>TradeView</span>
+                    </div>
+                    <div className="flex gap-2">
+                        <button onClick={() => setActiveTab('alerts')} className="hover-bg px-3 py-1.5 rounded-full font-medium flex items-center gap-2 text-sm border border-transparent hover:border-blue-500/30">🔔 <span className="hidden sm:inline">Alerts</span></button>
+                        <button onClick={toggleTheme} className="hover-bg px-3 py-1.5 rounded-full font-medium flex items-center gap-2 text-sm border border-transparent hover:border-gray-500/30">{isDark ? '☀️ Light' : '🌙 Dark'}</button>
+                    </div>
+                </header>
+            );
+        }
+
+        function Sidebar() {
+            const { activeTab, setActiveTab } = useStockContext();
+            const tabs = [{ id: 'dashboard', label: '📊 Dashboard' }, { id: 'charts', label: '📉 Charts' }];
+            return (
+                <aside className="sidebar-bg border-r w-64 hidden md:flex flex-col h-full shrink-0">
+                    <nav className="flex flex-col gap-2 p-4 mt-4">
+                        {tabs.map(tab => (
+                            <button 
+                                key={tab.id} onClick={() => setActiveTab(tab.id)}
+                                className={`text-left px-4 py-3 rounded-lg font-medium transition-colors ${activeTab === tab.id ? 'bg-blue-600 text-white shadow-md' : 'hover-bg text-muted'}`}
+                            >
+                                {tab.label}
+                            </button>
+                        ))}
+                    </nav>
+                </aside>
+            );
+        }
+
+        function StockCard({ stock }) {
+            const { removeFromWatchlist, setSelectedStock, setActiveTab } = useStockContext();
+            const isPositive = stock.change >= 0;
+            const data = stock.history.slice(-30).map(p => p.price);
+
+            return (
+                <div 
+                    onClick={() => { setSelectedStock(stock.symbol); setActiveTab('charts'); }}
+                    className="card-bg border rounded-xl overflow-hidden shadow-sm hover:shadow-md cursor-pointer transition-all hover:-translate-y-1 relative group"
+                >
+                    <div className="p-5">
+                        <div className="flex justify-between items-start mb-2">
+                            <div>
+                                <h3 className="font-bold text-lg">{stock.symbol}</h3>
+                                <p className="text-xs text-muted line-clamp-1">{stock.name}</p>
+                            </div>
+                            <button 
+                                onClick={(e) => { e.stopPropagation(); removeFromWatchlist(stock.symbol); }} 
+                                className="text-muted hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity bg-red-100 dark:bg-red-900/30 rounded-full w-6 h-6 flex items-center justify-center font-bold"
+                            >✕</button>
+                        </div>
+                        <div className="text-2xl font-bold flex items-end gap-2">
+                            ${stock.currentPrice.toFixed(2)}
+                            <span className={`text-sm font-medium mb-1 tracking-wide ${isPositive ? 'text-green-500' : 'text-red-500'}`}>
+                                {isPositive ? '▲' : '▼'} {Math.abs(stock.change).toFixed(2)} ({isPositive ? '+' : ''}{stock.percentChange.toFixed(2)}%)
+                            </span>
+                        </div>
+                        <div className="h-16 mt-4 w-full bg-gray-50 dark:bg-gray-800/30 rounded-md p-1">
+                            <Sparkline data={data} isPositive={isPositive} />
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        function Dashboard() {
+            const { watchlist, stocks, availableStocks, addToWatchlist } = useStockContext();
+            if (Object.keys(stocks).length === 0) return <div className="p-8 font-medium animate-pulse">Establishing secure market connection...</div>;
+
+            return (
+                <div className="p-6 md:p-8 space-y-6 overflow-y-auto h-full pb-[120px]">
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 p-5 rounded-xl border border-blue-100 dark:border-blue-900/50 shadow-sm gap-4">
+                        <div>
+                            <h2 className="font-bold text-xl text-blue-800 dark:text-blue-300 flex items-center gap-2">
+                                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span> Market is Open
+                            </h2>
+                            <p className="text-sm text-blue-600 dark:text-blue-400">Live updating market overview</p>
+                        </div>
+                        <div className="relative">
+                            <select 
+                                onChange={(e) => { if(e.target.value) addToWatchlist(e.target.value); e.target.value=''; }}
+                                className="input-bg border rounded-md px-4 py-2 outline-none font-medium text-sm shadow-sm appearance-none pr-8 cursor-pointer"
+                                defaultValue=""
+                            >
+                                <option value="" disabled>+ Add Stock to Watchlist</option>
+                                {availableStocks.filter(s => !watchlist.includes(s.symbol)).map(s => (
+                                    <option key={s.symbol} value={s.symbol}>{s.symbol} - {s.name}</option>
+                                ))}
+                            </select>
+                            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-gray-500">
+                                ▼
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-6">
+                        {watchlist.map(sym => stocks[sym] && <StockCard key={sym} stock={stocks[sym]} />)}
+                        {watchlist.length === 0 && (
+                            <div className="col-span-full py-16 text-center text-muted border-2 border-dashed border-gray-300 dark:border-gray-700 rounded-xl">
+                                <div className="text-4xl mb-4">📈</div>
+                                Watchlist is empty. Select a stock from the dropdown above to begin monitoring.
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        function ChartsView() {
+            const { selectedStock, stocks, setActiveTab } = useStockContext();
+            const stock = stocks[selectedStock];
+            
+            if (!stock) return <div className="p-8 flex flex-col items-center justify-center h-full"><div className="text-4xl mb-4">📉</div><h2 className="text-xl font-bold mb-4">No Stock Selected</h2><button onClick={() => setActiveTab('dashboard')} className="px-6 py-2 bg-blue-600 text-white rounded-md shadow hover:bg-blue-700">Go to Dashboard</button></div>;
+
+            const isPositive = stock.change >= 0;
+
+            return (
+                <div className="p-6 md:p-8 space-y-6 h-full flex flex-col pb-[120px] overflow-y-auto">
+                    <div className="flex flex-wrap justify-between items-start gap-4 p-6 card-bg border rounded-xl shadow-sm">
+                        <div>
+                            <div className="flex items-center gap-3">
+                                <h1 className="text-4xl font-black tracking-tight">{stock.symbol}</h1>
+                                <span className="text-xs font-bold uppercase tracking-wider bg-gray-200 dark:bg-gray-700 px-2 py-1 rounded text-muted">EQUITY</span>
+                            </div>
+                            <p className="text-muted mt-1 text-lg">{stock.name}</p>
+                        </div>
+                        <div className="text-right">
+                            <div className="text-4xl font-bold mb-1">${stock.currentPrice.toFixed(2)}</div>
+                            <div className={`text-xl font-medium tracking-wide flex items-center justify-end gap-1 ${isPositive ? 'text-green-500' : 'text-red-500'}`}>
+                                {isPositive ? '▲' : '▼'} {stock.change > 0 ? '+' : ''}{stock.change.toFixed(2)} ({stock.percentChange > 0 ? '+' : ''}{stock.percentChange.toFixed(2)}%)
+                            </div>
+                            <div className="text-xs text-muted mt-2">Data simulated in real-time</div>
+                        </div>
+                    </div>
+
+                    <div className="flex-1 card-bg border rounded-xl p-6 min-h-[400px] flex flex-col shadow-sm">
+                        <h3 className="font-bold text-lg mb-4">Price History (100 ticks)</h3>
+                        <div className="flex-1 w-full min-h-[300px] mt-2 border border-gray-100 dark:border-gray-800 rounded bg-white dark:bg-[#0f172a]">
+                            <AreaChart data={stock.history} isPositive={isPositive} />
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        function AlertsView() {
+            const { alerts, addAlert, removeAlert, availableStocks } = useStockContext();
+            return (
+                <div className="p-6 md:p-8 max-w-4xl mx-auto h-full overflow-y-auto pb-[120px]">
+                    <div className="flex items-center gap-3 mb-6">
+                        <span className="text-3xl text-blue-500">🔔</span>
+                        <div>
+                            <h2 className="text-2xl font-bold">Alert Management</h2>
+                            <p className="text-muted text-sm">Configure automated triggers for price movements.</p>
+                        </div>
+                    </div>
+
+                    <div className="card-bg border rounded-xl p-6 mb-8 shadow-sm relative overflow-hidden">
+                        <div className="absolute top-0 left-0 w-1 h-full bg-blue-500"></div>
+                        <h3 className="font-bold mb-4 text-lg">Create New Alert Rule</h3>
+                        <form onSubmit={(e) => { e.preventDefault(); const fd = new FormData(e.target); addAlert({ symbol: fd.get('symbol'), type: fd.get('type'), value: fd.get('value') }); e.target.reset(); }} className="flex flex-wrap gap-4 items-end">
+                            <div className="flex flex-col gap-1.5 w-full md:w-auto flex-1">
+                                <label className="text-sm font-semibold text-muted">Stock Symbol</label>
+                                <select name="symbol" required className="input-bg border rounded-md px-3 py-2.5 outline-none font-medium focus:ring-2 focus:ring-blue-500">
+                                    {availableStocks.map(s => <option value={s.symbol} key={s.symbol}>{s.symbol} - {s.name}</option>)}
+                                </select>
+                            </div>
+                            <div className="flex flex-col gap-1.5 w-full md:w-auto flex-1">
+                                <label className="text-sm font-semibold text-muted">Trigger Condition</label>
+                                <select name="type" required className="input-bg border rounded-md px-3 py-2.5 outline-none font-medium focus:ring-2 focus:ring-blue-500">
+                                    <option value="above">Price climbs above ($)</option>
+                                    <option value="below">Price drops below ($)</option>
+                                </select>
+                            </div>
+                            <div className="flex flex-col gap-1.5 w-full md:w-auto flex-1">
+                                <label className="text-sm font-semibold text-muted">Price Target</label>
+                                <input name="value" type="number" step="0.01" required placeholder="e.g. 150.00" className="input-bg border rounded-md px-3 py-2.5 outline-none font-medium focus:ring-2 focus:ring-blue-500" />
+                            </div>
+                            <button type="submit" className="w-full md:w-auto bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-2.5 rounded-md shadow-md transition-colors">Start Monitoring</button>
+                        </form>
+                    </div>
+
+                    <h3 className="font-bold mb-4 text-lg">Active Monitoring Rules</h3>
+                    <div className="space-y-3">
+                        {alerts.length === 0 && (
+                            <div className="text-muted card-bg border border-dashed border-gray-300 dark:border-gray-700 rounded-xl p-10 text-center">
+                                No active alerts are currently configured.
+                            </div>
+                        )}
+                        {alerts.map(a => (
+                            <div key={a.id} className="card-bg border rounded-xl p-5 flex justify-between items-center shadow-sm">
+                                <div className="flex items-center gap-4">
+                                    <div className="bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-black text-xl w-14 h-14 rounded-xl flex items-center justify-center tracking-tighter shadow-inner">
+                                        {a.symbol}
+                                    </div>
+                                    <div>
+                                        <div className="font-bold text-lg mb-0.5">Alert Trigger: ${parseFloat(a.value).toFixed(2)}</div>
+                                        <div className="text-sm text-muted">
+                                            Will trigger immediately when price {a.type === 'above' ? 'rises above' : 'drops below'} the target.
+                                        </div>
+                                    </div>
+                                </div>
+                                <button onClick={() => removeAlert(a.id)} className="text-red-500 hover:text-white uppercase text-xs font-bold px-4 py-2 bg-red-50 hover:bg-red-500 dark:bg-red-900/20 dark:hover:bg-red-600 rounded-md transition-colors border border-red-200 dark:border-red-900/50">Delete</button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        }
+
+        // --- Main App Setup ---
+        function App() {
+            const { activeTab } = useStockContext();
+            const [isDark, setIsDark] = useState(true);
+
+            useEffect(() => { document.body.className = isDark ? 'dark h-screen overflow-hidden' : 'light h-screen overflow-hidden'; }, [isDark]);
+
+            return (
+                <div className="flex flex-col h-full bg-background transition-colors duration-200">
+                    <Header isDark={isDark} toggleTheme={() => setIsDark(!isDark)} />
+                    <div className="flex flex-1 overflow-hidden h-full">
+                        <Sidebar />
+                        <main className="flex-1 w-full h-full relative bg-gray-50/50 dark:bg-[#0b1120]">
+                            {activeTab === 'dashboard' && <Dashboard />}
+                            {activeTab === 'charts' && <ChartsView />}
+                            {activeTab === 'alerts' && <AlertsView />}
+                        </main>
+                    </div>
+                    <ToastContainer />
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<StockProvider><App /></StockProvider>);
+    </script>
+</body>
+</html>
